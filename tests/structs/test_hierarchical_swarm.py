@@ -814,6 +814,49 @@ class StubFlatOrchestrator:
         return next(self.outputs)
 
 
+def test_depends_on_decides_the_wave_and_the_task_text_does_not():
+    orders = [
+        HierarchicalOrder(
+            agent_name="A",
+            task="number two",
+            depends_on=["B"],
+        ),
+        HierarchicalOrder(agent_name="B", task="number one"),
+    ]
+    waves = HierarchicalSwarm._order_waves(orders)
+    assert waves[0] == [1] and waves[-1] == [0]
+
+    orders[0].depends_on = []
+    assert HierarchicalSwarm._order_waves(orders) == [[0, 1]]
+
+
+def test_expected_output_reaches_the_worker_as_a_turn():
+    orders = {
+        "orders": [
+            {
+                "agent_name": "W1",
+                "task": "t",
+                "expected_output": "one paragraph",
+            }
+        ],
+    }
+    seen = []
+    swarm = make_recovery_swarm(
+        StubAgent("Director", [orders, {"orders": []}]),
+        [_scripted_hs_agent("W1", seen)],
+        max_loops=2,
+    )
+    swarm.run("task")
+
+    worker_calls = [m for n, m in seen if n == "W1"]
+    assert worker_calls, "the worker never ran"
+    assert any(
+        str(m["content"])
+        == "Expected output for your order: one paragraph"
+        for m in worker_calls[0]
+    ), worker_calls[0]
+
+
 def test_orders_run_at_once_unless_max_workers_caps_them(monkeypatch):
     monkeypatch.setattr(os, "cpu_count", lambda: 2)
     orders = [

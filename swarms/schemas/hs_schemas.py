@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -23,6 +23,14 @@ class HierarchicalOrder(BaseModel):
     task: str = Field(
         ...,
         description="Defines the specific task to be executed by the assigned agent. This task is a key component of the swarm's plan and is essential for achieving the swarm's goals.",
+    )
+    depends_on: List[str] = Field(
+        default_factory=list,
+        description="Agent names whose output this order needs and waits for.",
+    )
+    expected_output: Optional[str] = Field(
+        default=None,
+        description="Short description of a finished result, shown to the worker with its task.",
     )
 
 

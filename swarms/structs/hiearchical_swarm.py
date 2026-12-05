@@ -410,7 +410,35 @@ class HierarchicalSwarm:
             ]
         )
 
-        return {"messages": messages_for(agent_name, history)}
+        messages = messages_for(agent_name, history)
+        for message in reversed(
+            self.conversation.conversation_history
+        ):
+            if message.get("role") != DIRECTOR_ROLE:
+                continue
+            try:
+                content = json.loads(str(message.get("content")))
+            except (ValueError, TypeError):
+                break
+            mine = next(
+                (
+                    order
+                    for order in content.get("orders") or []
+                    if order.get("agent_name") == agent_name
+                    and order.get("expected_output")
+                ),
+                None,
+            )
+            if mine:
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "Expected output for your order: "
+                        + str(mine["expected_output"]),
+                    }
+                )
+            break
+        return {"messages": messages}
 
     def _format_worker_responses(self, outputs: list) -> str:
         """Current-step worker results, not the full conversation log."""
@@ -509,7 +537,14 @@ class HierarchicalSwarm:
                 else any_to_str(output)
             )
 
-        content = {"orders": [order.model_dump() for order in orders]}
+        content = {
+            "orders": [
+                order.model_dump(
+                    exclude_none=True, exclude_defaults=True
+                )
+                for order in orders
+            ]
+        }
         if plan is not None:
             content = {"plan": plan, **content}
 
@@ -832,12 +867,23 @@ class HierarchicalSwarm:
             Order positions, one list per wave, in run order.
         """
         names = {order.agent_name for order in orders}
-        waits_for = {
-            index: {
+
+        def dependencies(order: HierarchicalOrder) -> set:
+            """What this order waits for, in the current batch."""
+            if order.depends_on:
+                return {
+                    name
+                    for name in order.depends_on
+                    if name in names and name != order.agent_name
+                }
+            return {
                 name
                 for name in names
                 if name != order.agent_name and name in order.task
             }
+
+        waits_for = {
+            index: dependencies(order)
             for index, order in enumerate(orders)
         }
 
