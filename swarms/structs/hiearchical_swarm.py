@@ -396,7 +396,7 @@ class HierarchicalSwarm:
             self.director = self.setup_director()
 
     def _worker_messages(
-        self, agent: Any, agent_name: str
+        self, agent: Any, agent_name: str, task: str
     ) -> Dict[str, Any]:
         """Build typed history for a worker, without director orders."""
         if not self._agent_run_accepts(agent, "messages"):
@@ -425,11 +425,11 @@ class HierarchicalSwarm:
                     order
                     for order in content.get("orders") or []
                     if order.get("agent_name") == agent_name
-                    and order.get("expected_output")
+                    and order.get("task") == task
                 ),
-                None,
+                {},
             )
-            if mine:
+            if mine.get("expected_output"):
                 messages.append(
                     {
                         "role": "user",
@@ -760,7 +760,7 @@ class HierarchicalSwarm:
         agent = find_agent_by_name(self.agents, agent_name)
         run_kwargs = {
             **kwargs,
-            **self._worker_messages(agent, agent_name),
+            **self._worker_messages(agent, agent_name, task),
         }
         if not self._agent_run_accepts(agent, "img"):
             run_kwargs.pop("img", None)
@@ -858,7 +858,8 @@ class HierarchicalSwarm:
 
         An order whose task names another agent with an order in the same
         batch waits for that agent, so it can read the answer. Orders that
-        name no one run together in the first wave.
+        name no one run together in the first wave. A set depends_on
+        replaces the name matching, limited to agents in the batch.
 
         Args:
             orders: The orders of one batch.

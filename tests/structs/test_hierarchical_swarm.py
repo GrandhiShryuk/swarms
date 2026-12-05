@@ -831,30 +831,20 @@ def test_depends_on_decides_the_wave_and_the_task_text_does_not():
 
 
 def test_expected_output_reaches_the_worker_as_a_turn():
-    orders = {
-        "orders": [
-            {
-                "agent_name": "W1",
-                "task": "t",
-                "expected_output": "one paragraph",
-            }
-        ],
-    }
+    first = {"agent_name": "W1", "task": "a"}
+    second = {"agent_name": "W1", "task": "b", "expected_output": "Y"}
+    batch = {"orders": [first, second]}
     seen = []
     swarm = make_recovery_swarm(
-        StubAgent("Director", [orders, {"orders": []}]),
+        StubAgent("Director", [batch, {"orders": []}]),
         [_scripted_hs_agent("W1", seen)],
         max_loops=2,
     )
     swarm.run("task")
 
-    worker_calls = [m for n, m in seen if n == "W1"]
-    assert worker_calls, "the worker never ran"
-    assert any(
-        str(m["content"])
-        == "Expected output for your order: one paragraph"
-        for m in worker_calls[0]
-    ), worker_calls[0]
+    note = "Expected output for your order: Y"
+    calls = [str(msgs) for name, msgs in seen if name == "W1"]
+    assert [note in call for call in calls[:2]] == [False, True], calls
 
 
 def test_orders_run_at_once_unless_max_workers_caps_them(monkeypatch):
