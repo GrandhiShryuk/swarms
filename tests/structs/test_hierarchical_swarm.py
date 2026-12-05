@@ -844,7 +844,10 @@ def test_expected_output_reaches_the_worker_as_a_turn():
 
     note = "Expected output for your order: Y"
     calls = [str(msgs) for name, msgs in seen if name == "W1"]
-    assert [note in call for call in calls[:2]] == [False, True], calls
+    assert [note in call for call in calls[:2]] == [
+        False,
+        True,
+    ], calls
 
 
 def test_orders_run_at_once_unless_max_workers_caps_them(monkeypatch):
