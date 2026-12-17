@@ -806,6 +806,18 @@ class PlannerWorkerSwarm:
                         parent_task_id=ptask.id,
                         img=img,
                     )
+                    sub_ids = [
+                        t.id
+                        for t in sub_tasks
+                        if t.status != PlannerTaskStatus.CANCELLED
+                    ]
+                    for sibling in added_tasks:
+                        if ptask.id in sibling.depends_on:
+                            sibling.depends_on = [
+                                d
+                                for d in sibling.depends_on
+                                if d != ptask.id
+                            ] + sub_ids
                     added_tasks.extend(sub_tasks)
 
         return added_tasks

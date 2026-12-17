@@ -85,3 +85,42 @@ def test_worker_pool_defaults_to_one_worker_per_agent():
             WorkerPool(agents, None, None, max_workers=3).max_workers
             == 3
         )
+
+
+def test_dependents_of_a_sub_planned_task_wait_for_its_sub_plan():
+    plan = {
+        "plan": "p",
+        "tasks": [
+            {"title": "build", "description": "b", "priority": 3},
+            {
+                "title": "ship",
+                "description": "s",
+                "depends_on_titles": ["build"],
+            },
+        ],
+    }
+    sub_plan = {
+        "plan": "s",
+        "tasks": [{"title": "build-part", "description": "bp"}],
+    }
+    worker = _usage_agent("Worker", 1, 1)
+    swarm = PlannerWorkerSwarm(
+        agents=[worker], max_loops=1, max_planner_depth=2
+    )
+    single_use = iter(
+        [
+            _usage_agent("Planner", 1, 1, plan),
+            _usage_agent("SubPlanner-1", 1, 1, sub_plan),
+            _usage_agent("CycleJudge", 1, 1, "not a verdict"),
+        ]
+    )
+
+    with patch(
+        "swarms.structs.planner_worker_swarm.Agent",
+        side_effect=lambda *a, **kw: next(single_use),
+    ):
+        swarm.run("goal")
+
+    tasks = {t.title: t for t in swarm.task_queue.get_all_tasks()}
+    assert tasks["ship"].status.value == "completed"
+    assert tasks["ship"].depends_on == [tasks["build-part"].id]
