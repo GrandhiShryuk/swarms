@@ -1101,6 +1101,7 @@ def test_system_prompt_defaults_follow_max_loops():
         ({"max_loops": 1}, ""),
         ({"max_loops": 3}, generate_reasoning_prompt(3)),
         ({"max_loops": "auto"}, auto),
+        ({"max_loops": 1, "dynamic_loops": True}, auto),
         (
             {"system_prompt": "Be terse.", "max_loops": "auto"},
             f"Be terse.\n\n{auto}",
