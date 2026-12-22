@@ -898,3 +898,30 @@ class TestMain:
         assert mock_art.called is banner
         if argv:
             assert out == f"swarms {check_swarms_version()}\n"
+
+
+class TestModelsExitStatus:
+    """swarms models exits with 1 when it finds nothing to show."""
+
+    @pytest.mark.parametrize(
+        "flags, status",
+        [
+            (["--provider", "bogus"], 1),
+            (["--search", "zzznonexistent"], 1),
+            (["--info", "zzznonexistent"], 1),
+            (["--provider", "openai"], 0),
+            (["--search", "gpt-4o"], 0),
+            (["--info", "gpt-4o"], 0),
+        ],
+    )
+    @patch("swarms.cli.main.show_ascii_art")
+    def test_exit_status(self, mock_art, flags, status):
+        from swarms.cli.main import main
+
+        code = 0
+        with patch("sys.argv", ["swarms", "models", *flags]):
+            try:
+                main()
+            except SystemExit as exit_info:
+                code = exit_info.code
+        assert code == status

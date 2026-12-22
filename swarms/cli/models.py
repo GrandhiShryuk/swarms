@@ -15,6 +15,7 @@ RouteHub is installed. Either way it stays in sync as providers ship models.
 
 from __future__ import annotations
 
+import sys
 from collections import defaultdict
 from difflib import get_close_matches
 from typing import Dict, List, Optional
@@ -86,7 +87,11 @@ def _format_int(value: Optional[int]) -> str:
 def list_models(
     console: Console, provider: Optional[str] = None
 ) -> None:
-    """Print every model, grouped by provider (or filtered to one)."""
+    """Print every model, grouped by provider (or filtered to one).
+
+    Raises:
+        SystemExit: With status 1 when no model belongs to the provider.
+    """
     models = _load_model_list()
     grouped = _group_by_provider(models)
 
@@ -98,7 +103,7 @@ def list_models(
                 f"[bold red]No models found for provider '{provider}'.[/bold red]\n"
                 f"[dim white]Run [bold]swarms models[/bold] (no flag) to see every provider.[/dim white]"
             )
-            return
+            sys.exit(1)
 
     total = sum(len(v) for v in grouped.values())
     console.print(
@@ -136,7 +141,11 @@ def list_models(
 def search_models(
     console: Console, pattern: str, limit: int = 40
 ) -> None:
-    """Fuzzy + substring search the model list."""
+    """Fuzzy + substring search the model list.
+
+    Raises:
+        SystemExit: With status 1 when no model matches the pattern.
+    """
     if not pattern:
         console.print(
             "[bold red]--search needs a pattern, e.g. [bold]swarms models --search opus[/bold][/bold red]"
@@ -162,7 +171,7 @@ def search_models(
             f"[bold red]No models match '[bold]{pattern}[/bold]'.[/bold red]\n"
             f"[dim white]Try [bold]swarms models[/bold] for the full list.[/dim white]"
         )
-        return
+        sys.exit(1)
 
     table = Table(
         title=f"[bold red]matches for '{pattern}'[/bold red]  "
@@ -185,7 +194,11 @@ def search_models(
 
 
 def show_model_info(console: Console, name: str) -> None:
-    """Detail view: context window, capabilities, pricing for one model."""
+    """Detail view: context window, capabilities, pricing for one model.
+
+    Raises:
+        SystemExit: With status 1 when the backend has no such model.
+    """
     if not name:
         console.print(
             "[bold red]--info needs a model name, e.g. [bold]swarms models --info gpt-4o[/bold][/bold red]"
@@ -206,7 +219,7 @@ def show_model_info(console: Console, name: str) -> None:
             for s in suggestions:
                 msg += f"  • [bold]{s}[/bold]\n"
         console.print(msg)
-        return
+        sys.exit(1)
 
     table = Table(
         title=f"[bold red]{name}[/bold red]",
