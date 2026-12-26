@@ -1,9 +1,23 @@
 import json
 from collections.abc import Iterator
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Union,
+    get_type_hints,
+)
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from pydantic import BaseModel, Field
+from pydantic import (
+    BaseModel,
+    Field,
+    PydanticUserError,
+    TypeAdapter,
+    ValidationError,
+)
 
 from swarms.tools.py_func_to_openai_func_str import (
     convert_multiple_functions_to_openai_function_schema,
@@ -1096,6 +1110,47 @@ class BaseTool(BaseModel):
 
         return results
 
+    def _convert_arguments(
+        self, func: Callable[..., Any], arguments: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Convert JSON arguments to the types the function declares.
+
+        A dict becomes the declared Pydantic model, and a string becomes a
+        declared date. A value is passed on unchanged when its parameter has
+        no type hint or one Pydantic can't validate, and when it is None, so
+        a parameter such as limit: int = None still accepts null.
+
+        Args:
+            func (Callable[..., Any]): The function to be called.
+            arguments (Dict[str, Any]): The arguments the model sent.
+
+        Returns:
+            Dict[str, Any]: The arguments to call the function with.
+
+        Raises:
+            ToolValidationError: If a value doesn't fit its declared type.
+        """
+        try:
+            hints = get_type_hints(func, include_extras=True)
+        except (NameError, TypeError):
+            return arguments
+
+        converted = dict(arguments)
+        for name, value in arguments.items():
+            if name not in hints or value is None:
+                continue
+            try:
+                adapter = TypeAdapter(hints[name])
+            except (PydanticUserError, NameError):
+                continue
+            try:
+                converted[name] = adapter.validate_python(value)
+            except ValidationError as e:
+                raise ToolValidationError(
+                    f"Invalid value for argument '{name}': {e}"
+                ) from e
+        return converted
+
     def _execute_single_function_call(
         self, call: Union[Dict[str, Any], BaseModel]
     ) -> Any:
@@ -1124,7 +1179,9 @@ class BaseTool(BaseModel):
         # Execute the function
         try:
             if isinstance(arguments, dict):
-                result = func(**arguments)
+                result = func(
+                    **self._convert_arguments(func, arguments)
+                )
             else:
                 result = func(arguments)
             return result

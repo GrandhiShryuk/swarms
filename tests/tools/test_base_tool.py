@@ -1,6 +1,7 @@
 import json
 import runpy
 import sys
+from datetime import date
 from typing import Annotated, ForwardRef, Optional
 
 import pytest
@@ -10,6 +11,7 @@ from swarms.tools import py_func_to_openai_func_str
 from swarms.tools.base_tool import (
     BaseTool,
     ToolDocumentationError,
+    ToolExecutionError,
     ToolTypeHintError,
 )
 
@@ -394,6 +396,46 @@ def test_tool_call_objects_return_results_in_call_order(sequential):
 
     assert raw == [5, {"location": "Paris", "unit": "celsius"}]
     assert text[0] == "Function 'add_numbers' result:\n5"
+
+
+class Unsupported:
+    pass
+
+
+def record_order(
+    items: list[LineItem],
+    day: date,
+    limit: int = None,
+    source: Unsupported = None,
+    note="",
+) -> tuple:
+    """Return the arguments as the function received them."""
+    return items, day, limit, source, note
+
+
+def test_arguments_are_converted_to_the_declared_types():
+    arguments = {
+        "items": [{"sku": "A1", "qty": 2}],
+        "day": "2026-12-26",
+        "limit": None,
+        "source": {"kept": "as sent"},
+        "note": 5,
+    }
+    call = {"name": "record_order", "arguments": arguments}
+    tool = BaseTool(tools=[record_order])
+    assert tool._execute_single_function_call(call) == (
+        [LineItem(sku="A1", qty=2)],
+        date(2026, 12, 26),
+        None,
+        {"kept": "as sent"},
+        5,
+    )
+
+    del arguments["items"][0]["qty"]
+    with pytest.raises(ToolExecutionError) as error:
+        tool._execute_single_function_call(call)
+    assert "argument 'items'" in str(error.value)
+    assert "qty" in str(error.value)
 
 
 def run_all_tests():
