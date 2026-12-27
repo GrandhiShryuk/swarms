@@ -136,6 +136,33 @@ class TestShouldCompress:
     def test_above_threshold_returns_true(self):
         assert self._cc_with_ratio(0.95) is True
 
+    @pytest.mark.parametrize(
+        "max_tokens, tools, tokens, expected",
+        [
+            (200, None, 799, False),
+            (200, None, 800, True),
+            (50, None, 899, False),
+            (50, None, 900, True),
+            (600, None, 899, False),
+            (200, [{"name": "search " * 200}], 750, True),
+        ],
+        ids=[
+            "reply fits",
+            "no room for the reply",
+            "threshold comes first",
+            "threshold reached",
+            "reply over half the window",
+            "no room for the tools",
+        ],
+    )
+    def test_leaves_room_for_the_reply_and_the_tools(
+        self, max_tokens, tools, tokens, expected
+    ):
+        agent = _make_agent(context_length=1000, tokens=tokens)
+        agent.max_tokens = max_tokens
+        agent.llm = SimpleNamespace(tools_list_dictionary=tools)
+        assert ContextCompressor().should_compress(agent) is expected
+
     def test_no_loop_mode_gating(self):
         """should_compress must not inspect agent.max_loops or loop mode."""
         cc = ContextCompressor(threshold=0.5)

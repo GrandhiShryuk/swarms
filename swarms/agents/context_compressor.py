@@ -7,15 +7,17 @@ summary, preserving the system prompt and keeping the agent within its token
 budget for an unbounded run.
 """
 
+import json
+from functools import lru_cache
 from typing import Any, Optional
 
+from swarms.utils.litellm_tokenizer import count_tokens
 from swarms.utils.llm_backend import completion
 from swarms.utils.litellm_wrapper import (
     add_usage,
     usage_from_response,
 )
 from loguru import logger
-
 
 COMPRESSION_SYSTEM_PROMPT = """
 You are a conversation compression expert. Your job is to produce a faithful, dense summary of an ongoing agent conversation so that the agent can continue its work without losing critical context.
@@ -39,6 +41,12 @@ COMPRESSION_USER_TEMPLATE = """Compress the following agent conversation into a 
 Produce the compressed memory now."""
 
 
+@lru_cache(maxsize=32)
+def _count_schema_tokens(schemas: str, model_name: str) -> int:
+    """Count a request's tool schemas once, as they rarely change."""
+    return count_tokens(schemas, model_name)
+
+
 class ContextCompressor:
     """
     Monitors an agent's short-term memory token usage during
@@ -60,7 +68,9 @@ class ContextCompressor:
         """
         Args:
             threshold (float): Fraction of ``context_length`` at which to
-                trigger compression (e.g. ``0.9`` fires at 90% full).
+                trigger compression (e.g. ``0.9`` fires at 90% full). It
+                fires earlier when the reply and the tool schemas need
+                more room than that leaves.
             summarizer_model (Optional[str]): Model used to produce the
                 summary. If ``None``, the agent's own ``model_name``,
                 ``llm_base_url`` and ``llm_api_key`` are used.
@@ -85,17 +95,46 @@ class ContextCompressor:
         tokens = agent.short_memory.count_history_tokens()
         return tokens / float(context_length)
 
+    def _history_limit(self, agent: Any) -> float:
+        """History tokens at which compression starts.
+
+        This is the threshold, or less when the agent's max_tokens and tool
+        schemas need more room than the threshold leaves. If those take more
+        than half of the window, the threshold is used alone: the summary
+        itself could be over a smaller limit, and every check would compress.
+
+        Args:
+            agent: The agent whose request must fit.
+
+        Returns:
+            float: The limit, in tokens.
+        """
+        limit = self.threshold * agent.context_length
+        tools = getattr(
+            getattr(agent, "llm", None), "tools_list_dictionary", None
+        )
+        reserved = getattr(agent, "max_tokens", None) or 0
+        if tools:
+            reserved += _count_schema_tokens(
+                json.dumps(tools, default=str), agent.model_name
+            )
+        if reserved > agent.context_length / 2:
+            return limit
+        return min(limit, agent.context_length - reserved)
+
     def should_compress(self, agent: Any) -> bool:
-        """True once usage has crossed the threshold.
+        """True once the history has reached its limit.
 
         Loop-mode gating (auto vs integer) is now handled by the agent's
         ``context_compression`` flag at construction; this method just
         measures the token budget. Tokens are only counted once the
-        history's size in bytes could reach the threshold.
+        history's size in bytes could reach the limit.
         """
         context_length = getattr(agent, "context_length", None)
         if not context_length:
             return False
+
+        limit = self._history_limit(agent)
 
         # A token is never shorter than one byte, so a history under the budget in bytes cannot exceed it in tokens.
         history = getattr(
@@ -103,12 +142,11 @@ class ContextCompressor:
         )
         if (
             isinstance(history, list)
-            and self._history_bytes(history)
-            < self.threshold * context_length
+            and self._history_bytes(history) < limit
         ):
             return False
 
-        return self.usage_ratio(agent) >= self.threshold
+        return self.usage_ratio(agent) >= limit / context_length
 
     @staticmethod
     def _history_bytes(history: list) -> int:
