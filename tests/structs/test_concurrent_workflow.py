@@ -783,6 +783,47 @@ def test_concurrent_workflow_awaits_agents_on_the_callers_thread(
     assert calls["peak"] == peak
 
 
+class _LoopRecordingModel:
+    """Model stub that records the event loop of each call."""
+
+    def __init__(self):
+        self.loops = []
+
+    def run(self, task=None, *args, **kwargs) -> str:
+        return "done"
+
+    async def arun(self, task=None, *args, **kwargs) -> str:
+        self.loops.append(asyncio.get_running_loop())
+        return "done"
+
+
+def test_concurrent_workflow_keeps_one_event_loop_per_thread():
+    """Later runs reuse the calling thread's loop, and another thread gets its own."""
+    model = _LoopRecordingModel()
+    workflow = ConcurrentWorkflow(
+        agents=[
+            Agent(
+                agent_name=name,
+                llm=model,
+                max_loops=1,
+                print_on=False,
+            )
+            for name in ("A", "B")
+        ]
+    )
+
+    workflow.run("first")
+    workflow.run("second")
+    assert len(set(model.loops)) == 1
+    assert not model.loops[0].is_closed()
+
+    thread = threading.Thread(target=workflow.run, args=("third",))
+    thread.start()
+    thread.join()
+    assert len(model.loops) == 6
+    assert len(set(model.loops)) == 2
+
+
 class _RecordingAgent(_EchoAgent):
     """Echo agent that raises when named Fail and records every other run."""
 

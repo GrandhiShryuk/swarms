@@ -1,7 +1,9 @@
 import asyncio
+import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Callable, List, Optional, Union
+from typing import Any, Callable, Coroutine, List, Optional, Union
 
 from swarms.structs.agent import Agent, reset_agents
 from swarms.structs.comms_channel import (
@@ -29,6 +31,42 @@ logger = initialize_logger(log_folder="concurrent_workflow")
 
 # Kept to tell when run or arun has been replaced on Agent, a subclass or an instance.
 AGENT_RUN, AGENT_ARUN = Agent.run, Agent.arun
+
+_thread = threading.local()
+
+
+def _run_on_thread_loop(coro: Coroutine, max_workers: int) -> Any:
+    """
+    Run a coroutine on the calling thread's event loop, which stays open between runs.
+
+    ``asyncio.run`` closes its loop, and the provider connections opened on it
+    go with it. One loop per thread keeps them for the next run and keeps
+    workflows on different threads apart. Loops are stored by process ID
+    because a forked child must neither use nor close its parent's.
+
+    Args:
+        coro (Coroutine): The coroutine to run.
+        max_workers (int): Most threads for the blocking steps of this run.
+
+    Returns:
+        Any: What the coroutine returned.
+    """
+    loops = vars(_thread).setdefault("loops", {})
+    loop = loops.get(os.getpid())
+    if loop is None:
+        loop = loops[os.getpid()] = asyncio.new_event_loop()
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        loop.set_default_executor(executor)
+        task = loop.create_task(coro)
+        try:
+            return loop.run_until_complete(task)
+        finally:
+            if not task.done():
+                task.cancel()
+                loop.run_until_complete(
+                    asyncio.gather(task, return_exceptions=True)
+                )
 
 
 class ConcurrentWorkflow:
@@ -499,13 +537,8 @@ class ConcurrentWorkflow:
         Returns:
             Union[Dict, List, str]: Formatted conversation history based on output_type.
         """
-        limit = self._resolve_max_workers()
-        # A blocking step inside an agent still gets its own thread, as on the thread path.
-        asyncio.get_running_loop().set_default_executor(
-            ThreadPoolExecutor(max_workers=limit)
-        )
         self.conversation.add(role="User", content=task)
-        semaphore = asyncio.Semaphore(limit)
+        semaphore = asyncio.Semaphore(self._resolve_max_workers())
 
         async def run_agent(agent: Agent) -> Any:
             async with semaphore:
@@ -524,6 +557,7 @@ class ConcurrentWorkflow:
         finally:
             for pending in tasks:
                 pending.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
         for agent, outcome in zip(self.agents, outcomes):
             self._record_outcome(agent, outcome)
@@ -679,7 +713,8 @@ class ConcurrentWorkflow:
         streaming callbacks. Automatically cleans up resources after execution.
 
         Agents are awaited on one event loop, so a model call holds no thread
-        while it waits. The run uses one thread per agent instead when the
+        while it waits. Each calling thread keeps its loop between runs, which
+        lets a later run reuse the provider connections. The run uses one thread per agent instead when the
         dashboard is on, when an event loop is already running in the calling
         thread, or when an agent is not a plain Agent.
 
@@ -705,8 +740,9 @@ class ConcurrentWorkflow:
                     task, img, imgs, streaming_callback
                 )
             elif self._runs_on_event_loop():
-                result = asyncio.run(
-                    self._arun(task, img, imgs, streaming_callback)
+                result = _run_on_thread_loop(
+                    self._arun(task, img, imgs, streaming_callback),
+                    self._resolve_max_workers(),
                 )
             else:
                 result = self._run(
