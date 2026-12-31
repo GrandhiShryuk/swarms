@@ -206,14 +206,16 @@ class GroupChat(SerializableMixin):
             time_enabled=False, channel=channel
         )
 
-        if self.auto_equip:
-            self._ensure_respond_tool()
-
         # Capture the full __init__ configuration if telemetry is enabled.
         capture_init(self)
 
-    def _ensure_respond_tool(self) -> None:
-        """Inject the chat tools into agents that do not already carry them."""
+    def _ensure_respond_tool(self, equipped: List[tuple]) -> None:
+        """Inject the chat tools into agents that do not already carry them.
+
+        Args:
+            equipped: Collects an (agent, added tools, previous tools,
+                previous llm) tuple for each agent before it is changed.
+        """
         wanted = [RESPOND_TOOL]
         if self.agent_calls:
             wanted.append(CALL_AGENT_TOOL)
@@ -231,11 +233,31 @@ class GroupChat(SerializableMixin):
             ]
             if not missing:
                 continue
+            equipped.append((agent, missing, tools, agent.llm))
             agent.tools_list_dictionary = [*tools, *missing]
             agent.llm = agent.llm_handling()
             self._log(
                 "info",
                 f"Injected chat tools into {agent.agent_name}",
+            )
+
+    def _remove_chat_tools(self, equipped: List[tuple]) -> None:
+        """Take back the added tools, keeping any an agent loaded itself.
+
+        Args:
+            equipped: The tuples _ensure_respond_tool collected.
+        """
+        for agent, added, previous_tools, previous_llm in equipped:
+            tools = [
+                tool
+                for tool in agent.tools_list_dictionary or []
+                if tool not in added
+            ]
+            agent.tools_list_dictionary = tools
+            agent.llm = (
+                previous_llm
+                if tools == previous_tools
+                else agent.llm_handling()
             )
 
     def _callee(self, speaker: Agent, reply: str) -> Optional[Agent]:
@@ -530,11 +552,17 @@ class GroupChat(SerializableMixin):
         Returns:
             Formatted conversation output.
         """
-        return asyncio.run(
-            self._run_async(
-                task, streaming_callback=streaming_callback
+        equipped: List[tuple] = []
+        try:
+            if self.auto_equip:
+                self._ensure_respond_tool(equipped)
+            return asyncio.run(
+                self._run_async(
+                    task, streaming_callback=streaming_callback
+                )
             )
-        )
+        finally:
+            self._remove_chat_tools(equipped)
 
     def run_batch(self, tasks: List[str]) -> List[Any]:
         """Run the groupchat in batch mode.

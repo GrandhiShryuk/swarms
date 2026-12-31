@@ -16,6 +16,7 @@ back, which is exactly the case that previously went silent.
 
 import json
 import threading
+from contextlib import nullcontext
 from unittest.mock import MagicMock
 
 import litellm
@@ -80,9 +81,17 @@ class BareAgent(ScriptedAgent):
         super().__init__(name, bids)
         self.tools_list_dictionary = []
         self.llm = None
+        self.offered = None
 
     def llm_handling(self):
         return self.llm
+
+    def run(self, task=None, *args, **kwargs):
+        self.offered = [
+            tool["function"]["name"]
+            for tool in self.tools_list_dictionary
+        ]
+        return super().run(task, *args, **kwargs)
 
 
 def make_chat(agents, **kwargs):
@@ -200,21 +209,46 @@ class TestConstructorValidation:
 
     def test_auto_equip_injects_the_respond_tool(self):
         bare_a, bare_b = BareAgent("A"), BareAgent("B")
-        make_chat([bare_a, bare_b])
+        make_chat([bare_a, bare_b]).run("topic")
 
         for agent in (bare_a, bare_b):
-            names = [
-                tool["function"]["name"]
-                for tool in agent.tools_list_dictionary
-            ]
-            assert "respond" in names
+            assert "respond" in agent.offered
 
     def test_auto_equip_false_leaves_agents_alone(self):
         bare_a, bare_b = BareAgent("A"), BareAgent("B")
-        make_chat([bare_a, bare_b], auto_equip=False)
+        chat = make_chat([bare_a, bare_b], auto_equip=False)
+        chat.run("topic")
 
-        assert bare_a.tools_list_dictionary == []
-        assert bare_b.tools_list_dictionary == []
+        assert bare_a.offered == bare_b.offered == []
+
+    @pytest.mark.parametrize("error", [None, RuntimeError("down")])
+    def test_agents_leave_the_chat_with_their_own_tools(
+        self, monkeypatch, error
+    ):
+        own = {"type": "function", "function": {"name": "search"}}
+        agents = [
+            Agent(agent_name=name, tools_list_dictionary=[tool])
+            for name, tool in (("A", own), ("B", RESPOND_TOOL))
+        ]
+        clients = [agent.llm for agent in agents]
+        sent = {}
+
+        def bid(agent, **kwargs):
+            sent[agent.agent_name] = agent.llm.tools_list_dictionary
+
+        monkeypatch.setattr(Agent, "run", bid)
+        chat = GroupChat(agents=agents)
+        chat._select_speaker = MagicMock(side_effect=error or [None])
+        with pytest.raises(RuntimeError) if error else nullcontext():
+            chat.run("topic")
+
+        assert sent == {
+            "A": [own, RESPOND_TOOL, CALL_AGENT_TOOL],
+            "B": [RESPOND_TOOL, CALL_AGENT_TOOL],
+        }
+        assert agents[0].tools_list_dictionary == [own]
+        assert agents[1].tools_list_dictionary == [RESPOND_TOOL]
+        assert [agent.llm for agent in agents] == clients
 
     def test_agents_already_equipped_are_not_double_equipped(self):
         agent_a = ScriptedAgent("A")
@@ -436,12 +470,12 @@ class TestScheduling:
             (False, ["respond"]),
         ]:
             bare = BareAgent("A")
-            make_chat([bare, BareAgent("B")], agent_calls=agent_calls)
+            chat = make_chat(
+                [bare, BareAgent("B")], agent_calls=agent_calls
+            )
+            chat.run("topic")
 
-            assert [
-                tool["function"]["name"]
-                for tool in bare.tools_list_dictionary
-            ] == expected
+            assert bare.offered == expected
 
     def test_a_called_agent_answers_next_without_bidding(self):
         caller = ScriptedAgent("A", [(0.9, "What is X?", "B")])
