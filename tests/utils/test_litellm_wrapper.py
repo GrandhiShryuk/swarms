@@ -23,6 +23,7 @@ Still uncovered by any assertion, from the dropped script: streaming via
 image handling, and image message preparation.
 """
 
+import litellm
 import pytest
 from dotenv import load_dotenv
 
@@ -820,3 +821,33 @@ def test_effort_reaches_the_responses_api(
 
     assert params["reasoning_effort"] == sent
     assert params.get("allowed_openai_params") == allowed
+
+
+@pytest.mark.parametrize(
+    "chosen, model",
+    [
+        ({}, "claude-sonnet-5-6"),
+        ({"model_name": "gpt-5.4"}, "gpt-5.4"),
+    ],
+)
+def test_the_default_model_reaches_the_request(
+    monkeypatch, chosen, model
+):
+    sent = []
+
+    def completion(**params):
+        sent.append(params)
+        return litellm.completion(**params, mock_response="4")
+
+    monkeypatch.setattr(
+        "swarms.utils.litellm_wrapper.completion", completion
+    )
+
+    assert LiteLLM(**chosen).run(SIMPLE_TASK) == "4"
+    assert [params["model"] for params in sent] == [model]
+    assert not {
+        "temperature",
+        "top_p",
+        "tool_choice",
+        "response_format",
+    } & set(sent[0])
