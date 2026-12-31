@@ -993,6 +993,42 @@ def test_chat_uses_the_default_model(mock_chat):
 
 
 @pytest.mark.parametrize(
+    "chosen, model",
+    [
+        ({}, "claude-opus-5-6"),
+        ({"model_name": "gpt-5.4"}, "gpt-5.4"),
+    ],
+)
+def test_auto_chat_agent_model_reaches_every_turn(
+    monkeypatch, chosen, model
+):
+    import litellm
+
+    from swarms.agents.auto_chat_agent import auto_chat_agent
+    from swarms.utils.formatter import formatter
+
+    typed = iter(["second", "exit"])
+    monkeypatch.setattr(
+        formatter.console, "input", lambda *a, **k: next(typed)
+    )
+    sent = []
+
+    def completion(**params):
+        sent.append(params)
+        return litellm.completion(**params, mock_response="Done.")
+
+    monkeypatch.setattr(
+        "swarms.utils.litellm_wrapper.completion", completion
+    )
+
+    auto_chat_agent(task="first", **chosen)
+
+    assert [params["model"] for params in sent] == [model] * 2
+    assert all(params["tool_choice"] == "auto" for params in sent)
+    assert not {"temperature", "top_p"} & set(sent[0])
+
+
+@pytest.mark.parametrize(
     "flags, model, effort",
     [
         ([], DEFAULT_MODEL_NAME, None),
