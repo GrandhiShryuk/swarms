@@ -6,8 +6,11 @@ import yaml
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from swarms import Agent
+from swarms.structs.agent import _model_info
 from swarms.utils.formatter import formatter
 from swarms.utils.litellm_wrapper import LiteLLM
+
+MAX_CONFIG_TOKENS = 16384
 
 
 def prepare_yaml_for_parsing(raw_yaml: str) -> str:
@@ -380,7 +383,7 @@ def write_autoswarm_file(
 
 def generate_swarm_config(
     task: str,
-    model_name: str = "gpt-5.4",
+    model_name: str = "claude-fable-5-2",
     *args,
     **kwargs,
 ):
@@ -393,7 +396,7 @@ def generate_swarm_config(
 
     Args:
         task (str): The task to be performed by the swarm.
-        model_name (str, optional): The name of the model to use for the agent. Defaults to "gpt-5.4".
+        model_name (str, optional): The name of the model to use for the agent. Defaults to "claude-fable-5-2", which needs an Anthropic key.
         *args: Additional positional arguments to be passed to the agent's run method.
         **kwargs: Additional keyword arguments to be passed to the agent's run method.
 
@@ -410,7 +413,14 @@ def generate_swarm_config(
     )
     def attempt_generate_swarm_config():
         try:
-            model = LiteLLM(model_name=model_name)
+            model = LiteLLM(
+                model_name=model_name,
+                max_tokens=min(
+                    MAX_CONFIG_TOKENS,
+                    _model_info(model_name).get("max_output_tokens")
+                    or 4000,
+                ),
+            )
 
             # Initialize the agent
             agent = Agent(

@@ -9,6 +9,7 @@ import ast
 import os
 import tempfile
 
+import litellm
 import pytest
 from dotenv import load_dotenv
 
@@ -18,6 +19,7 @@ from swarms.agents.auto_generate_swarm_config import (
     _agent_var_name,
     _format_value,
     _slugify,
+    generate_swarm_config,
     write_autoswarm_file,
 )
 
@@ -881,3 +883,41 @@ swarm_architecture:
         # Router
         assert ns["swarm"].name == "Data-Analysis-Pipeline"
         assert ns["swarm"].swarm_type == "SequentialWorkflow"
+
+
+@pytest.mark.parametrize(
+    "chosen, model, max_tokens",
+    [
+        ({}, "claude-fable-5-2", 16384),
+        ({"model_name": "gpt-4"}, "gpt-4", 4096),
+        ({"model_name": "openai/custom"}, "openai/custom", 4000),
+    ],
+)
+def test_generate_swarm_config_model_and_room_for_the_yaml(
+    monkeypatch, chosen, model, max_tokens
+):
+    sent = []
+
+    def completion(**params):
+        sent.append(params)
+        reply = "```yaml\nagents:\n  - agent_name: A\n```"
+        return litellm.completion(**params, mock_response=reply)
+
+    monkeypatch.setattr(
+        "swarms.utils.litellm_wrapper.completion", completion
+    )
+    monkeypatch.setitem(
+        litellm.model_cost,
+        "claude-fable-5-2",
+        {
+            "max_output_tokens": 128000,
+            "litellm_provider": "anthropic",
+        },
+    )
+
+    config = generate_swarm_config(TASK, **chosen)
+
+    assert config == {"agents": [{"agent_name": "A"}]}
+    assert [s["model"] for s in sent] == [model]
+    assert sent[0]["max_tokens"] == max_tokens
+    assert not {"temperature", "top_p", "tool_choice"} & set(sent[0])
