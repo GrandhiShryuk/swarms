@@ -387,6 +387,43 @@ class TestPermissionsHooksCompactionAndSessions:
         assert any("Permission denied" in t for t in tool_texts)
         assert any("[hook: ok]" in t for t in tool_texts)
 
+    @pytest.mark.parametrize(
+        "check",
+        ["permission_handler", "pre_tool_use", "post_tool_use"],
+    )
+    def test_failing_check_only_affects_its_own_call(
+        self, monkeypatch, tmp_path, check
+    ):
+        def fail_on_b(name, arguments, *result):
+            if arguments["file_path"] == "b.txt":
+                raise RuntimeError("policy service is down")
+            return "allow" if check == "permission_handler" else None
+
+        agent = _agent(
+            working_dir=str(tmp_path),
+            **(
+                {check: fail_on_b}
+                if check == "permission_handler"
+                else {"hooks": {check: fail_on_b}}
+            ),
+        )
+        calls = [
+            _call("write", f"c{i}", file_path=name, content="1")
+            for i, name in enumerate(("a.txt", "b.txt", "c.txt"))
+        ]
+        seen = _script(agent, monkeypatch, [calls, "done"])
+
+        agent.run("task")
+
+        assert [m["role"] for m in seen[1][-3:]] == ["tool"] * 3
+        first, second, third = [m["content"] for m in seen[1][-3:]]
+        assert "Successfully wrote" in first
+        assert "Successfully wrote" in third
+        assert "policy service is down" in second
+        ran = check == "post_tool_use"
+        assert ("Successfully wrote" in second) == ran
+        assert (tmp_path / "b.txt").exists() == ran
+
     def test_tier1_prune_tool_outputs(self):
         cc = ContextCompressor()
         msgs = [

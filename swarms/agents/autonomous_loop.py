@@ -442,16 +442,34 @@ class AutonomousAgentLoop:
             )
         return handlers
 
+    def _not_run(
+        self, name: str, step: str, error: Exception
+    ) -> Tuple[str, bool]:
+        """Build the result of a tool stopped by a failing check."""
+        logger.error(f"{step} failed on {name}: {error}")
+        return (
+            f"ERROR: {name} was not run because the {step} failed "
+            f"with {type(error).__name__}: {error}"
+        ), True
+
     def _invoke_builtin(
         self,
         handlers: Dict[str, Callable],
         name: str,
         arguments: Dict[str, Any],
     ) -> Tuple[str, bool]:
-        """Run permission check, hooks, and handler for one tool."""
+        """Run permission check, hooks, and handler for one tool.
+
+        An error in any of them becomes the result of this call, so the
+        turn's other results are kept. The tool only runs when the
+        permission check and the pre_tool_use hook both succeed.
+        """
         perm = getattr(self.agent, "permission_handler", None)
         if perm is not None:
-            decision = perm(name, arguments)
+            try:
+                decision = perm(name, arguments)
+            except Exception as err:
+                return self._not_run(name, "permission_handler", err)
             if decision != "allow":
                 reason = (
                     decision
@@ -464,7 +482,10 @@ class AutonomousAgentLoop:
         hooks = getattr(self.agent, "hooks", None) or {}
         pre = hooks.get("pre_tool_use")
         if pre is not None:
-            updated = pre(name, arguments)
+            try:
+                updated = pre(name, arguments)
+            except Exception as err:
+                return self._not_run(name, "pre_tool_use hook", err)
             if isinstance(updated, dict):
                 arguments = updated
 
@@ -479,7 +500,14 @@ class AutonomousAgentLoop:
 
         post = hooks.get("post_tool_use")
         if post is not None and not failed:
-            extra = post(name, arguments, result)
+            try:
+                extra = post(name, arguments, result)
+            except Exception as err:
+                logger.error(f"post_tool_use failed on {name}: {err}")
+                extra = (
+                    f"WARNING: {name} ran, but the post_tool_use hook "
+                    f"failed with {type(err).__name__}: {err}"
+                )
             if isinstance(extra, str) and extra:
                 result = f"{result}\n{extra}"
 
