@@ -279,6 +279,39 @@ class TestDirectLoopParallelAndSubagents:
         agent.run("read both")
         assert active["max"] >= 2
 
+    def test_reads_see_the_edits_made_before_them(
+        self, monkeypatch, tmp_path
+    ):
+        (tmp_path / "a.txt").write_text("v1")
+        agent = _agent(working_dir=str(tmp_path))
+        edits = [("v1", "v2"), ("v2", "v3")]
+        calls = [
+            _call("read", "c1", file_path="a.txt"),
+            _call("grep", "c2", pattern="v"),
+        ]
+        for i, (old, new) in enumerate(edits):
+            calls += [
+                _call(
+                    "edit",
+                    f"e{i}",
+                    file_path="a.txt",
+                    old_string=old,
+                    new_string=new,
+                ),
+                _call("read", f"r{i}", file_path="a.txt"),
+                _call("grep", f"g{i}", pattern="v"),
+            ]
+        seen = _script(agent, monkeypatch, [calls, "done"])
+
+        agent.run("task")
+
+        results = [
+            m["content"] for m in seen[1] if m["role"] == "tool"
+        ]
+        for start, text in ((0, "v1"), (3, "v2"), (6, "v3")):
+            assert text in results[start]
+            assert text in results[start + 1]
+
     def test_calls_without_an_id_or_type_reach_the_model(
         self, monkeypatch, tmp_path
     ):

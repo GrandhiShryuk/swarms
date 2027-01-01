@@ -5,6 +5,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from itertools import groupby
 from typing import (
     Any,
     Callable,
@@ -521,8 +522,9 @@ class AutonomousAgentLoop:
     ) -> None:
         """Dispatch all tool calls in a model turn.
 
-        Read-only built-in calls run concurrently when >= 2 are present;
-        mutating calls run serially in order. None start once closed is set.
+        Built-in calls run in the order the model made them, except that
+        neighbouring read-only calls run concurrently. None start once
+        closed is set.
         """
         parsed_builtins: List[
             Tuple[Dict[str, Any], str, Dict[str, Any]]
@@ -550,39 +552,37 @@ class AutonomousAgentLoop:
                 continue
             parsed_builtins.append((call, name, args))
 
-        readonly = [
-            item
-            for item in parsed_builtins
-            if item[1] in READ_ONLY_TOOLS
-        ]
-        parallel_out: Dict[str, Tuple[str, bool]] = {}
-        if len(readonly) >= 2:
-            with ThreadPoolExecutor(
-                max_workers=min(8, len(readonly))
-            ) as pool:
-                futs = {
-                    call.get("id", f"ro_{idx}"): pool.submit(
-                        self._invoke_builtin, handlers, name, args
+        for read_only, group in groupby(
+            parsed_builtins, lambda item: item[1] in READ_ONLY_TOOLS
+        ):
+            batch = list(group)
+            outputs: List[Tuple[str, bool]] = []
+            if read_only and len(batch) >= 2 and not closed.is_set():
+                with ThreadPoolExecutor(
+                    max_workers=min(8, len(batch))
+                ) as pool:
+                    outputs = list(
+                        pool.map(
+                            lambda item: self._invoke_builtin(
+                                handlers, *item[1:]
+                            ),
+                            batch,
+                        )
                     )
-                    for idx, (call, name, args) in enumerate(readonly)
-                }
-                for key, fut in futs.items():
-                    parallel_out[key] = fut.result()
 
-        for call, name, args in parsed_builtins:
-            if closed.is_set():
-                return
-            cid = call.get("id", "")
-            result, _ = (
-                parallel_out[cid]
-                if cid in parallel_out
-                else self._invoke_builtin(handlers, name, args)
-            )
-            self.agent.short_memory.add(
-                role="Tool Executor",
-                content=f"{name} result: {result}",
-            )
-            turn_results[cid] = result
+            for idx, (call, name, args) in enumerate(batch):
+                if closed.is_set():
+                    return
+                result, _ = (
+                    outputs[idx]
+                    if outputs
+                    else self._invoke_builtin(handlers, name, args)
+                )
+                self.agent.short_memory.add(
+                    role="Tool Executor",
+                    content=f"{name} result: {result}",
+                )
+                turn_results[call.get("id", "")] = result
 
         if closed.is_set():
             return
